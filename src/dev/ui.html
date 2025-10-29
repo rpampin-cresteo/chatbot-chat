@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>/chat Dev Console</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, sans-serif;
+        line-height: 1.5;
+      }
+      body {
+        margin: 2rem auto;
+        max-width: 960px;
+        padding: 0 1rem 3rem;
+      }
+      textarea {
+        width: 100%;
+        min-height: 120px;
+        padding: 0.75rem;
+        font-size: 1rem;
+      }
+      button {
+        padding: 0.6rem 1.2rem;
+        font-size: 1rem;
+        cursor: pointer;
+      }
+      pre {
+        background: rgba(0, 0, 0, 0.06);
+        padding: 1rem;
+        border-radius: 8px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .stream {
+        min-height: 120px;
+      }
+      .final {
+        margin-top: 1.5rem;
+      }
+      .status {
+        margin-top: 0.75rem;
+        font-size: 0.9rem;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>/chat Dev Console</h1>
+    <p>Send a prompt and watch the Server-Sent Events stream in real time.</p>
+
+    <form id="chat-form">
+      <label for="message">Question</label>
+      <textarea id="message" placeholder="Ask something..." required></textarea>
+      <div style="margin-top: 0.75rem;">
+        <button type="submit">Send</button>
+      </div>
+    </form>
+
+    <div class="status" id="status"></div>
+    <h2>Stream</h2>
+    <pre class="stream" id="stream-log"></pre>
+
+    <h2>Final Payload</h2>
+    <pre class="final" id="final-json">{}</pre>
+
+    <script>
+      const form = document.getElementById('chat-form');
+      const messageInput = document.getElementById('message');
+      const streamLog = document.getElementById('stream-log');
+      const finalJson = document.getElementById('final-json');
+      const status = document.getElementById('status');
+
+      const appendStream = (text) => {
+        streamLog.textContent += text;
+      };
+
+      const resetView = () => {
+        streamLog.textContent = '';
+        finalJson.textContent = '{}';
+        status.textContent = 'Waiting for response...';
+      };
+
+      const parseSse = async (response) => {
+        if (!response.body) {
+          throw new Error('Response body is not readable');
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) {
+            break;
+          }
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split('\n\n');
+          buffer = parts.pop() ?? '';
+
+          for (const chunk of parts) {
+            const line = chunk.split('\n').find((part) => part.startsWith('data:'));
+            if (!line) continue;
+            const payloadRaw = line.slice(5).trim();
+            if (!payloadRaw) continue;
+            let payload;
+            try {
+              payload = JSON.parse(payloadRaw);
+            } catch (error) {
+              console.error('Failed to parse payload', error, payloadRaw);
+              continue;
+            }
+            if (payload.type === 'token') {
+              appendStream(payload.content);
+            } else if (payload.type === 'final') {
+              finalJson.textContent = JSON.stringify(payload.payload, null, 2);
+              status.textContent = 'Completed';
+            } else if (payload.type === 'error') {
+              status.textContent = `Error: ${payload.error}`;
+            }
+          }
+        }
+      };
+
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const content = messageInput.value.trim();
+        if (!content) return;
+
+        resetView();
+        try {
+          const response = await fetch('/chat', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Accept: 'text/event-stream'
+            },
+            body: JSON.stringify({ message: content })
+          });
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+
+          await parseSse(response);
+        } catch (error) {
+          console.error(error);
+          status.textContent = `Request failed: ${error.message}`;
+        }
+      });
+    </script>
+  </body>
+</html>
